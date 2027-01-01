@@ -90,7 +90,7 @@ window.FAMILY_APP_CONFIG = {
 **A. GitHub Pages (무료, 추천)**
 
 1. <https://github.com> → 오른쪽 위 **+ → New repository**
-   - Repository name: `lee3-and-yoo-pwa` → **Public** → **Create repository**
+   - Repository name: `lee3-and-yoo` → **Public** → **Create repository**
 2. 생성된 화면에서 **uploading an existing file** 링크 클릭
    (또는 **Add file → Upload files**)
 3. 이 폴더(`lee3-and-yoo-pwa`) **안의 파일 전부**를 드래그해서 올려요.
@@ -109,7 +109,7 @@ window.FAMILY_APP_CONFIG = {
 1. <https://vercel.com> → 로그인 → **Add New… → Project**
 2. 이 폴더를 드래그 앤 드롭(또는 GitHub 저장소 연결) → Framework Preset: **Other**
    → Build Command·Output Directory는 비워 둔 그대로 → **Deploy**
-3. `https://lee3-and-yoo-pwa.vercel.app` 같은 주소가 생겨요.
+3. `https://lee3-and-yoo.vercel.app` 같은 주소가 생겨요.
 
 **나중에 고칠 때**: `config.js` 등 파일을 다시 업로드(커밋)하면 돼요. 서비스 워커가 "네트워크 우선"이라
 온라인 상태에서 새로고침하면 바로 최신 버전이 보여요.

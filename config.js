@@ -14,7 +14,7 @@
  *    자세한 보안 설명은 README.md의 ⑤번 항목을 꼭 읽어 주세요.
  */
 window.FAMILY_APP_CONFIG = {
-  SUPABASE_URL: "YOUR_SUPABASE_URL",
-  SUPABASE_ANON_KEY: "YOUR_SUPABASE_ANON_KEY",
+  SUPABASE_URL: "https://jxzoitrkouhtttcbqwwv.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_xdxpVHGwlRX0tOzFIqiNSQ_RvaIAuh4",
   FAMILY_INVITE_CODE: "2027"
 };
