@@ -1,0 +1,14 @@
+# 비밀 키 · 로컬 환경 파일은 절대 커밋하지 않습니다.
+vapid-private*
+*.private
+*.secret
+.env
+.env.*
+supabase/.env
+supabase/.env.*
+supabase/.temp/
+
+# 운영체제/에디터
+.DS_Store
+Thumbs.db
+*.log

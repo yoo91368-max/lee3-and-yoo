@@ -24,6 +24,8 @@
 | `sw.js` | 오프라인 앱 셸 캐시용 서비스 워커(Supabase 응답은 절대 캐시하지 않음) |
 | `icons/icon-192.png`, `icons/icon-512.png` | 앱 아이콘 |
 | `supabase-setup.sql` | Supabase SQL Editor에 붙여넣고 한 번 실행하는 설치 SQL |
+| `supabase-push-setup.sql` | 웹 푸시 알림용 `push_subscriptions` 테이블·RLS·RPC 설치 SQL (두 번째로 실행) |
+| `supabase/functions/send-push/index.ts` | 새 메시지가 오면 가족에게 웹 푸시를 보내는 Supabase Edge Function |
 | `README.md` | 지금 읽고 있는 이 안내서 |
 
 ---
@@ -163,11 +165,31 @@ window.FAMILY_APP_CONFIG = {
 - 더 단단한 잠금이 필요하면 Supabase **Authentication**(이메일 로그인 등)으로 업그레이드할 수 있어요.
   방법은 `supabase-setup.sql` 맨 아래 "선택: Auth로 업그레이드" 주석을 참고하세요.
 
-**알림 안내**
+**오프라인 · 알림 안내**
 
-- 이 기본 버전에는 **푸시 알림이 없어요.** 앱이 열려 있거나 다시 앞으로 나오면 새 메시지가 실시간으로 반영돼요.
-- 잠금 화면 알림(웹 푸시)은 VAPID 키 발급 + Supabase Edge Function 같은 추가 설정이 필요해요.
-  (아이폰은 홈 화면에 추가한 PWA에서 iOS 16.4 이상만 웹 푸시를 지원해요.)
+- **오프라인**: 방 목록과 방마다 최근 메시지 150개를 `localStorage`에 캐시해 둬서, 인터넷이 없어도 앱을 열면 지난 대화가 바로 보여요. 오프라인이면 맨 위에 `오프라인 상태 — 지난 대화 보기 · 전송 시 자동 예약` 칩이 뜨고, 그 때 보낸 글·이모티콘은 `전송 대기 중...` 표시와 함께 전송 대기열(`lee3yoo_outbox_v1`)에 담겼다가 연결되면 자동으로 순서대로 전송돼요. 사진·동영상은 인터넷이 있을 때만 보낼 수 있어요.
+- **웹 푸시 알림**: 채팅방 위 종 아이콘(`알림 켜기`)을 누르면 잠금 화면·홈 화면으로 새 메시지 알림이 와요. 켜져 있을 때는 `켜짐`으로 보이고 다시 누르면 꺼져요. (아이폰은 **iOS 16.4 이상 + Safari 공유 → 홈 화면에 추가한 앱**에서만 켤 수 있어요. iOS Safari 일반 탭에서는 안내 문구가 나와요.)
+- 알림을 실제로 받으려면 Supabase 백엔드 설정이 한 번 필요해요(아래 ⑥).
+
+### ⑥ 웹 푸시 알림 켜기 (Supabase 백엔드 2분 설정)
+
+프론트엔드(앱 화면·서비스 워커·구독 저장 코드)는 이미 배포되어 있어요. 아래 세 가지를 Supabase 대시보드에서 하면 알림이 배달되기 시작해요.
+
+1. **SQL 실행** — SQL Editor → New query → `supabase-push-setup.sql` 전체를 붙여넣고 Run.
+   (`push_subscriptions` 테이블 + RLS + `register_push_subscription` / `unregister_push_subscription` 함수가 만들어져요. anon 키로는 다른 사람 endpoint를 조회할 수 없어요.)
+2. **Edge Function `send-push` 배포 + 비밀값 설정**
+   - Edge Functions → `send-push` (코드는 `supabase/functions/send-push/index.ts`) → Deploy. 또는 CLI:
+     `supabase functions deploy send-push --no-verify-jwt --project-ref jxzoitrkouhtttcbqwwv`
+   - Edge Functions → Secrets 에 아래 이름으로 추가 (값은 절대 깃허브·채팅에 올리지 않아요):
+     - `VAPID_PUBLIC_KEY` — `config.js`의 `VAPID_PUBLIC_KEY`와 같은 값
+     - `VAPID_PRIVATE_KEY` — 짝이 되는 **비밀 키** (로컬 안전 보관 파일 `/workspace/scratch/vapid-private.txt`)
+     - `VAPID_SUBJECT` — `mailto:admin@lee3yoo.local`
+     - `PUSH_WEBHOOK_SECRET` — (권장) 임의의 긴 문자열, Webhook 헤더와 같게
+3. **Database Webhook 추가** — Database → Webhooks → Create a new hook
+   - Table `public.messages`, Events `Insert`, Type `Supabase Edge Functions` → `send-push`, Method `POST`
+   - Headers(권장): `x-webhook-secret` = 위에서 정한 값
+
+이제 가족 각자 휴대폰에서 앱을 열고 종 아이콘(`알림 켜기`)을 누르면 그 기기가 `push_subscriptions`에 등록되고, 다른 가족이 메시지를 보내면 알림이 울려요. (보낸 사람 본인에게는 알림이 가지 않아요.)
 
 ---
 
@@ -194,6 +216,9 @@ window.FAMILY_APP_CONFIG = {
 - **데이터 모델**
   - `rooms(id uuid, name, emoji, announcement, created_at)`
   - `messages(id uuid, room_id → rooms.id, sender ∈ {엄마, 아빠, 채령, 지원}, kind ∈ {text, sticker, image, video}, body, media_url, media_mime, created_at)`
+  - `push_subscriptions(id uuid, endpoint unique, p256dh, auth, sender, user_agent, created_at, updated_at)` — `supabase-push-setup.sql`
+- **오프라인 저장 키**: `lee3yoo_cache_rooms_v1`(방 목록), `lee3yoo_cache_msgs_v1_<room_id>`(최근 150개), `lee3yoo_outbox_v1`(전송 대기열)
+- **서비스 워커**: `sw.js`의 `CACHE_NAME`을 올리면(현재 `lee3yoo-shell-v2`) 기존 휴대폰도 새 버전으로 바로 갱신돼요.
 - **Storage 경로**: `family-media/<room_id>/<timestamp>-<random>.<ext>`
 - **입장 정보 저장**: `localStorage`의 `lee3yoo_profile_v1` (이름만 저장, 헤더의 이름 버튼으로 변경·나가기)
 - **앱 이름·색 바꾸기**: `index.html`의 `<title>`·`meta theme-color`, `manifest.json`, `styles.css`의 `:root` 색 변수

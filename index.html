@@ -72,14 +72,22 @@
           <span class="brand-logo" id="brandLogo" aria-hidden="true"></span>
           <span class="brand-name">이쓰리그리고유씨</span>
         </div>
-        <button class="me-btn" id="btnProfile" type="button" aria-label="내 이름 바꾸기 · 나가기">
-          <span class="avatar" id="meAvatar" aria-hidden="true"></span>
-          <span class="me-name" id="meName"></span>
-          <span class="me-caret" aria-hidden="true">▾</span>
-        </button>
+        <div class="topbar-actions">
+          <button class="push-btn" id="btnPush" type="button" aria-label="웹 푸시 알림 켜기" aria-pressed="false">
+            <span class="push-icon" aria-hidden="true">🔔</span>
+            <span class="push-label" id="btnPushLabel">알림 켜기</span>
+          </button>
+          <button class="me-btn" id="btnProfile" type="button" aria-label="내 이름 바꾸기 · 나가기">
+            <span class="avatar" id="meAvatar" aria-hidden="true"></span>
+            <span class="me-name" id="meName"></span>
+            <span class="me-caret" aria-hidden="true">▾</span>
+          </button>
+        </div>
       </div>
       <div class="rooms" id="roomsBar" role="tablist" aria-label="대화방"></div>
     </header>
+
+    <div class="offline-chip" id="offlineChip" role="status" aria-live="polite" hidden>오프라인 상태 — 지난 대화 보기 · 전송 시 자동 예약</div>
 
     <div class="notice" id="noticeBar" role="button" tabindex="0" aria-label="방 공지사항 편집">
       <div class="notice-left">
@@ -102,6 +110,11 @@
     <div class="conn" id="connBar" hidden>
       <span class="conn-text" id="connBarText"></span>
       <button class="conn-retry" id="connRetry" type="button">다시 시도</button>
+    </div>
+
+    <div class="conn outbox-bar" id="outboxBar" hidden>
+      <span class="conn-text" id="outboxBarText"></span>
+      <button class="conn-retry" id="outboxRetry" type="button">지금 다시 보내기</button>
     </div>
 
     <main class="feed" id="feed" aria-live="polite"></main>

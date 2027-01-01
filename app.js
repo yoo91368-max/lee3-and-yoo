@@ -34,6 +34,16 @@
   var LS_DEMO_BANNER = "lee3yoo_demo_banner_hidden";
   var LS_INSTALL_BANNER = "lee3yoo_install_banner_hidden";
 
+  // 오프라인 지원: 지난 대화 캐시 + 전송 대기열(outbox)
+  var LS_CACHE_ROOMS = "lee3yoo_cache_rooms_v1";
+  var LS_CACHE_MSGS = "lee3yoo_cache_msgs_v1_";
+  var CACHE_MSG_LIMIT = 150;
+  var LS_OUTBOX = "lee3yoo_outbox_v1";
+  var OUTBOX_RETRY_MS = 20000;
+
+  // 웹 푸시 알림(VAPID 공개 키 — 비밀 값 아님)
+  var VAPID_PUBLIC_KEY = String(CFG.VAPID_PUBLIC_KEY || "").trim();
+
   var MEMBERS = [
     { id: "엄마", key: "mom", emoji: "👩", role: "우리 집 엄마", color: "#1d7a64" },
     { id: "아빠", key: "dad", emoji: "👨", role: "우리 집 아빠", color: "#3f5f9e" },
@@ -337,6 +347,7 @@
     messages: [],
     activeRoomId: null,
     pending: [],
+    outbox: [],
     unread: {},
     loaded: false
   };
@@ -347,8 +358,12 @@
     roomsChannel: null,
     channelRoomId: null,
     connected: false,
-    errorSource: null
+    errorSource: null,
+    flushingOutbox: false
   };
+
+  var pushState = { subscribed: false, busy: false };
+  var pendingRoomFromUrl = null;
 
   var demo = null;
   var gatePick = null;
@@ -795,6 +810,7 @@
       var room = dbRoomToLocal(payload.new);
       if (!findRoom(room.id)) state.rooms.push(room);
       state.rooms = sortRooms(state.rooms);
+      cacheRooms(state.rooms);
       renderRooms();
       if (!state.activeRoomId) selectRoom(room.id);
     } else if (payload.eventType === "UPDATE" && payload.new) {
@@ -803,6 +819,7 @@
         r.name = payload.new.name || r.name;
         r.emoji = payload.new.emoji || r.emoji;
         r.announcement = payload.new.announcement || "";
+        cacheRooms(state.rooms);
         renderRooms();
         renderNotice();
       }
@@ -811,6 +828,7 @@
       state.rooms = state.rooms.filter(function (x) {
         return x.id !== goneId;
       });
+      cacheRooms(state.rooms);
       renderRooms();
       if (state.activeRoomId === goneId) selectRoom(state.rooms[0] ? state.rooms[0].id : null);
     }
@@ -871,7 +889,10 @@
     state.messages = state.messages.filter(function (m) {
       return m.id !== id;
     });
-    if (state.messages.length !== before) renderFeed(false);
+    if (state.messages.length !== before) {
+      cacheMessages(state.activeRoomId, state.messages);
+      renderFeed(false);
+    }
   }
 
   function upsertMessage(msg, forceScroll) {
@@ -886,6 +907,7 @@
     }
     if (!found) state.messages.push(msg);
     state.messages = sortMsgs(state.messages);
+    cacheMessages(state.activeRoomId, state.messages);
     renderFeed(!!forceScroll);
   }
 
@@ -904,9 +926,11 @@
       var ins = await client.from("rooms").insert(defaults).select("*");
       if (ins.error) throw ins.error;
       state.rooms = (ins.data || []).map(dbRoomToLocal);
+      cacheRooms(state.rooms);
       toast("기본 대화방 3개를 만들었어요!");
     } else {
       state.rooms = rows.map(dbRoomToLocal);
+      cacheRooms(state.rooms);
     }
   }
 
@@ -925,25 +949,31 @@
     rows.forEach(function (m) {
       map[m.id] = m;
     });
-    // 불러오는 사이에 실시간으로 도착한 메시지가 있으면 합쳐 둡니다.
+    // 불러오는 사이에 실시간으로 도착한 메시지(캐시가 아닌 것)가 있으면 합쳐 둡니다.
     state.messages.forEach(function (m) {
-      if (!map[m.id]) map[m.id] = m;
+      if (!map[m.id] && !m._cached) map[m.id] = m;
     });
     state.messages = sortMsgs(
       Object.keys(map).map(function (k) {
         return map[k];
       })
     );
+    cacheMessages(roomId, state.messages);
     renderFeed(false);
   }
 
   async function softRefresh() {
     if (MODE !== "cloud" || !state.me) return;
+    if (!isOnlineNow()) {
+      updateOfflineChip();
+      return;
+    }
     try {
       var client = getClient();
       var roomsRes = await client.from("rooms").select("*").order("created_at", { ascending: true });
       if (!roomsRes.error && roomsRes.data && roomsRes.data.length) {
         state.rooms = roomsRes.data.map(dbRoomToLocal);
+        cacheRooms(state.rooms);
         renderRooms();
         renderNotice();
       }
@@ -1106,17 +1136,555 @@
   }
 
   /* ============================================================
+     10-b. 오프라인 캐시 · 전송 대기열(outbox) · 웹 푸시 알림
+     ============================================================ */
+  function isOnlineNow() {
+    return navigator.onLine !== false;
+  }
+
+  // 네트워크 문제(오프라인·끊김)로 실패한 오류인지 판별합니다.
+  function isNetworkError(e) {
+    if (!e) return false;
+    if (navigator.onLine === false) return true;
+    var text = String(e.message || e.error_description || e || "").toLowerCase();
+    if (
+      text.indexOf("failed to fetch") !== -1 ||
+      text.indexOf("networkerror") !== -1 ||
+      text.indexOf("network request failed") !== -1 ||
+      text.indexOf("load failed") !== -1 ||
+      text.indexOf("fetch failed") !== -1 ||
+      text.indexOf("network connection was lost") !== -1 ||
+      text.indexOf("the internet connection appears to be offline") !== -1 ||
+      text.indexOf("offline") !== -1
+    ) {
+      return true;
+    }
+    return false;
+  }
+  function isOfflineLike(e) {
+    return navigator.onLine === false || isNetworkError(e);
+  }
+
+  /* ---- 지난 대화 캐시(localStorage) ---- */
+  function stripMsgForCache(m) {
+    return {
+      id: m.id,
+      room_id: m.room_id,
+      sender: m.sender,
+      kind: m.kind,
+      body: m.body || "",
+      media_url: m.media_url || "",
+      media_mime: m.media_mime || "",
+      created_at: m.created_at
+    };
+  }
+  function cacheRooms(list) {
+    if (MODE !== "cloud") return;
+    var clean = (list || []).map(function (r) {
+      return { id: r.id, name: r.name, emoji: r.emoji, announcement: r.announcement || "", created_at: r.created_at };
+    });
+    lsSet(LS_CACHE_ROOMS, JSON.stringify({ savedAt: Date.now(), rooms: clean }));
+  }
+  function readCachedRooms() {
+    try {
+      var saved = JSON.parse(lsGet(LS_CACHE_ROOMS) || "null");
+      if (saved && Array.isArray(saved.rooms) && saved.rooms.length) return saved.rooms;
+    } catch (e) {}
+    return [];
+  }
+  // 최신 150개만 보관합니다. 저장 공간(quota)이 부족하면 더 줄여서라도 저장을 시도합니다.
+  function cacheMessages(roomId, list) {
+    if (MODE !== "cloud" || !roomId) return;
+    var clean = (list || []).map(stripMsgForCache);
+    var limits = [CACHE_MSG_LIMIT, 80, 30, 10];
+    for (var i = 0; i < limits.length; i++) {
+      var part = clean.slice(-limits[i]);
+      if (lsSet(LS_CACHE_MSGS + roomId, JSON.stringify(part))) return;
+    }
+    lsRemove(LS_CACHE_MSGS + roomId);
+  }
+  function readCachedMessages(roomId) {
+    if (!roomId) return [];
+    try {
+      var arr = JSON.parse(lsGet(LS_CACHE_MSGS + roomId) || "null");
+      if (Array.isArray(arr)) {
+        return arr.map(function (m) {
+          var c = stripMsgForCache(m);
+          c._cached = true;
+          return c;
+        });
+      }
+    } catch (e) {}
+    return [];
+  }
+  function hydrateFromCache() {
+    var rooms = readCachedRooms();
+    if (rooms.length) state.rooms = rooms;
+    var wanted = peekRoomFromUrl() || lsGet(LS_ROOM);
+    var room = findRoom(wanted) || state.rooms[0] || null;
+    if (room) {
+      state.activeRoomId = room.id;
+      state.messages = readCachedMessages(room.id);
+    }
+  }
+
+  /* ---- 오프라인 전송 대기열(outbox) ---- */
+  function loadOutbox() {
+    try {
+      var arr = JSON.parse(lsGet(LS_OUTBOX) || "null");
+      if (Array.isArray(arr)) {
+        return arr.filter(function (x) {
+          return x && x.id && x.room_id && (x.kind === "text" || x.kind === "sticker");
+        });
+      }
+    } catch (e) {}
+    return [];
+  }
+  function saveOutbox() {
+    if (!lsSet(LS_OUTBOX, JSON.stringify(state.outbox))) {
+      // 저장 공간이 부족하면 오래된 항목부터 줄여 다시 시도합니다.
+      while (state.outbox.length > 1) {
+        state.outbox = state.outbox.slice(-Math.max(1, Math.floor(state.outbox.length / 2)));
+        if (lsSet(LS_OUTBOX, JSON.stringify(state.outbox))) break;
+      }
+    }
+    updateOutboxBanner();
+  }
+  function outboxForRoom(roomId) {
+    return state.outbox.filter(function (x) {
+      return x.room_id === roomId;
+    });
+  }
+  function enqueueOutbox(kind, body) {
+    var item = {
+      id: "out-" + Date.now().toString(36) + "-" + randStr(5),
+      room_id: state.activeRoomId,
+      sender: state.me,
+      kind: kind,
+      body: body,
+      created_at: new Date().toISOString(),
+      tries: 0
+    };
+    state.outbox.push(item);
+    saveOutbox();
+    renderFeed(true);
+    toast("인터넷이 연결되지 않아 전송 대기열에 담아 뒀어요. 연결되면 자동으로 보내져요.", 3200);
+    return item;
+  }
+  function updateOutboxBanner() {
+    var bar = $("outboxBar");
+    if (!bar) return;
+    var n = state.outbox.length;
+    if (!n || MODE !== "cloud") {
+      bar.hidden = true;
+      return;
+    }
+    var failed = state.outbox.filter(function (x) {
+      return x.failed;
+    }).length;
+    $("outboxBarText").textContent = failed
+      ? "전송 대기 중인 메시지 " + n + "개 · 일부는 전송하지 못했어요. ‘지금 다시 보내기’를 눌러 주세요."
+      : "전송 대기 중인 메시지 " + n + "개 · 인터넷이 연결되면 자동으로 보내요.";
+    bar.hidden = false;
+  }
+  function updateOfflineChip() {
+    var chip = $("offlineChip");
+    if (!chip) return;
+    chip.hidden = isOnlineNow();
+  }
+  function retryOutboxNow() {
+    if (MODE !== "cloud") return;
+    if (!isOnlineNow()) {
+      toast("아직 인터넷이 연결되지 않았어요. 연결되면 자동으로 보내요.");
+      updateOfflineChip();
+      return;
+    }
+    state.outbox.forEach(function (x) {
+      x.failed = false;
+      x.tries = 0;
+    });
+    saveOutbox();
+    flushOutbox();
+  }
+
+  // 대기열을 오래된 것부터 순서대로 하나씩 보냅니다.
+  async function flushOutbox() {
+    if (MODE !== "cloud" || !state.me) return;
+    if (cloud.flushingOutbox) return;
+    if (!state.outbox.length) return;
+    if (!isOnlineNow()) {
+      updateOfflineChip();
+      return;
+    }
+    cloud.flushingOutbox = true;
+    var sent = 0;
+    try {
+      var guard = 0;
+      while (state.outbox.length && guard < 50) {
+        guard++;
+        var item = state.outbox[0];
+        if (item.failed) break;
+        var res;
+        try {
+          res = await getClient()
+            .from("messages")
+            .insert({ room_id: item.room_id, sender: item.sender, kind: item.kind, body: item.body })
+            .select("*")
+            .single();
+        } catch (netErr) {
+          if (isNetworkError(netErr)) break;
+          throw netErr;
+        }
+        if (res && res.error) {
+          if (isNetworkError(res.error)) break;
+          // 서버가 거부한 항목은 3번까지 다시 시도한 뒤 실패 표시를 남깁니다.
+          item.tries = (item.tries || 0) + 1;
+          if (item.tries >= 3) item.failed = true;
+          break;
+        }
+        var confirmed = dbMsgToLocal(res.data);
+        state.outbox.shift();
+        saveOutbox();
+        sent++;
+        if (confirmed.room_id === state.activeRoomId) {
+          upsertMessage(confirmed, confirmed.sender === state.me);
+        }
+      }
+    } catch (e) {
+      // 예상 못 한 오류는 대기열을 그대로 두고 다음 기회에 다시 시도합니다.
+    } finally {
+      cloud.flushingOutbox = false;
+      saveOutbox();
+      renderFeed(false);
+    }
+    if (sent > 0) toast("대기 중이던 메시지 " + sent + "개를 보냈어요!");
+  }
+
+  function handleOnlineEvent() {
+    updateOfflineChip();
+    if (MODE === "cloud" && state.me) {
+      if (!cloud.connected || !state.rooms.length) connectCloud();
+      else softRefresh();
+      flushOutbox();
+    }
+  }
+  function handleOfflineEvent() {
+    updateOfflineChip();
+  }
+  function maybeFlushOutbox() {
+    if (MODE !== "cloud" || !state.me) return;
+    if (!state.outbox.length) return;
+    if (!isOnlineNow()) return;
+    flushOutbox();
+  }
+
+  /* ---- 알림함 링크(?room=<id>) ---- */
+  function readRoomFromUrl() {
+    var q = "";
+    try {
+      q = String(location.search || "");
+    } catch (e) {
+      q = "";
+    }
+    if (!q) {
+      try {
+        var h = String(location.href || "");
+        var idx = h.indexOf("?");
+        if (idx !== -1) q = h.slice(idx).split("#")[0];
+      } catch (e2) {}
+    }
+    var m = /[?&]room=([^&]+)/.exec(q);
+    if (!m) return null;
+    var v = m[1];
+    try {
+      v = decodeURIComponent(v);
+    } catch (e3) {}
+    return v || null;
+  }
+  function peekRoomFromUrl() {
+    return pendingRoomFromUrl;
+  }
+  function takePendingRoomFromUrl() {
+    var v = pendingRoomFromUrl;
+    pendingRoomFromUrl = null;
+    if (v) {
+      try {
+        if (window.history && window.history.replaceState && location.pathname && location.search) {
+          window.history.replaceState(null, "", location.pathname + (location.hash || ""));
+        }
+      } catch (e) {}
+    }
+    return v;
+  }
+
+  /* ---- 웹 푸시 알림(구독 · 해지) ---- */
+  function base64UrlToBytes(b64u) {
+    var s = String(b64u || "")
+      .replace(/-/g, "+")
+      .replace(/_/g, "/")
+      .replace(/\s+/g, "");
+    while (s.length % 4) s += "=";
+    var bin = "";
+    if (typeof atob === "function") {
+      try {
+        bin = atob(s);
+      } catch (e) {
+        bin = "";
+      }
+    }
+    if (!bin && s.length) {
+      // atob가 없는 환경(테스트 등)을 위한 작은 base64 디코더
+      var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      var bits = 0;
+      var acc = 0;
+      for (var i = 0; i < s.length; i++) {
+        var ch = s.charAt(i);
+        if (ch === "=") break;
+        var v = alphabet.indexOf(ch);
+        if (v === -1) continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+          bits -= 8;
+          bin += String.fromCharCode((acc >> bits) & 0xff);
+        }
+      }
+    }
+    var out = new Uint8Array(bin.length);
+    for (var j = 0; j < bin.length; j++) out[j] = bin.charCodeAt(j);
+    return out;
+  }
+  function bytesToBase64Url(buf) {
+    if (!buf) return "";
+    var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    var out = "";
+    var i = 0;
+    while (i < bytes.length) {
+      var b0 = bytes[i++];
+      var b1 = i < bytes.length ? bytes[i++] : NaN;
+      var b2 = i < bytes.length ? bytes[i++] : NaN;
+      out += alphabet.charAt(b0 >> 2);
+      out += alphabet.charAt(((b0 & 3) << 4) | (isNaN(b1) ? 0 : b1 >> 4));
+      if (isNaN(b1)) break;
+      out += alphabet.charAt(((b1 & 15) << 2) | (isNaN(b2) ? 0 : b2 >> 6));
+      if (isNaN(b2)) break;
+      out += alphabet.charAt(b2 & 63);
+    }
+    return out;
+  }
+  function isIOSPushNeedInstall() {
+    return isIOS() && !isStandalone();
+  }
+  function updatePushButton() {
+    var btn = $("btnPush");
+    var label = $("btnPushLabel");
+    if (!btn || !label) return;
+    var on = !!pushState.subscribed;
+    label.textContent = on ? "켜짐" : "알림 켜기";
+    if (btn.classList) btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.setAttribute("aria-label", on ? "웹 푸시 알림 켜짐 · 누르면 끄기" : "웹 푸시 알림 켜기");
+  }
+  function setupPush() {
+    updatePushButton();
+    try {
+      if (!("serviceWorker" in navigator)) return;
+      if (!navigator.serviceWorker || !navigator.serviceWorker.ready) return;
+    } catch (e) {
+      return;
+    }
+    Promise.resolve(navigator.serviceWorker.ready)
+      .then(function (reg) {
+        if (!reg || !reg.pushManager || typeof reg.pushManager.getSubscription !== "function") return null;
+        return Promise.resolve(reg.pushManager.getSubscription()).then(function (sub) {
+          pushState.subscribed = !!sub;
+          updatePushButton();
+        });
+      })
+      .catch(function () {});
+  }
+  function subKeys(sub) {
+    var endpoint = sub && sub.endpoint ? String(sub.endpoint) : "";
+    var p256dh = "";
+    var auth = "";
+    try {
+      var json = sub && typeof sub.toJSON === "function" ? sub.toJSON() : null;
+      if (json && json.keys) {
+        p256dh = json.keys.p256dh || "";
+        auth = json.keys.auth || "";
+      }
+    } catch (e) {}
+    if ((!p256dh || !auth) && sub && typeof sub.getKey === "function") {
+      p256dh = p256dh || bytesToBase64Url(sub.getKey("p256dh"));
+      auth = auth || bytesToBase64Url(sub.getKey("auth"));
+    }
+    return { endpoint: endpoint, p256dh: p256dh, auth: auth };
+  }
+  async function savePushSubscription(sub) {
+    var info = subKeys(sub);
+    var client = getClient();
+    var ua = String(navigator.userAgent || "").slice(0, 240);
+    var sender = state.me || "";
+    try {
+      if (typeof client.rpc === "function") {
+        var rpc = await client.rpc("register_push_subscription", {
+          p_endpoint: info.endpoint,
+          p_p256dh: info.p256dh,
+          p_auth: info.auth,
+          p_sender: sender,
+          p_user_agent: ua
+        });
+        if (rpc && !rpc.error) return true;
+      }
+      // RPC 함수가 아직 없을 때를 위한 직접 저장
+      var ins = await client.from("push_subscriptions").insert({
+        endpoint: info.endpoint,
+        p256dh: info.p256dh,
+        auth: info.auth,
+        sender: sender,
+        user_agent: ua
+      });
+      if (ins && !ins.error) return true;
+      var code = ins && ins.error ? String(ins.error.code || "") : "";
+      var msg = ins && ins.error ? String(ins.error.message || "").toLowerCase() : "";
+      if (code === "23505" || msg.indexOf("duplicate") !== -1) {
+        var upd = await client
+          .from("push_subscriptions")
+          .update({ p256dh: info.p256dh, auth: info.auth, sender: sender, user_agent: ua, updated_at: new Date().toISOString() })
+          .eq("endpoint", info.endpoint);
+        if (upd && !upd.error) return true;
+      }
+      showError(
+        "알림 구독을 저장하지 못했어요",
+        errorText(ins && ins.error) + "\n\n→ Supabase SQL Editor에서 supabase-push-setup.sql을 실행했는지 확인해 주세요."
+      );
+      return false;
+    } catch (e) {
+      if (isNetworkError(e)) {
+        showError("인터넷에 연결되지 않아 알림을 켜지 못했어요", "인터넷이 연결된 뒤 다시 눌러 주세요.");
+      } else {
+        showError("알림 구독을 저장하지 못했어요", errorText(e) + "\n\n→ Supabase에 supabase-push-setup.sql을 실행했는지 확인해 주세요.");
+      }
+      return false;
+    }
+  }
+  async function deletePushSubscriptionRow(endpoint) {
+    if (!endpoint) return false;
+    var client = getClient();
+    try {
+      if (typeof client.rpc === "function") {
+        var rpc = await client.rpc("unregister_push_subscription", { p_endpoint: endpoint });
+        if (rpc && !rpc.error) return true;
+      }
+    } catch (e) {}
+    try {
+      var del = await client.from("push_subscriptions").delete().eq("endpoint", endpoint);
+      return !!(del && !del.error);
+    } catch (e2) {
+      return false;
+    }
+  }
+  async function onPushButtonClick() {
+    if (pushState.busy) return;
+    if (isIOSPushNeedInstall()) {
+      showError(
+        "아이폰은 홈 화면 앱에서 알림을 켤 수 있어요",
+        "아이폰은 Safari 공유 → 홈 화면에 추가한 앱에서 열어야 알림을 켤 수 있어요.\n\n① Safari 아래 공유 버튼(⬆️)을 누릅니다\n② ‘홈 화면에 추가’를 선택합니다\n③ 새로 생긴 ‘이쓰리유씨’ 앱을 열고 ‘알림 켜기’를 눌러 주세요."
+      );
+      return;
+    }
+    if (!("Notification" in window) || !("PushManager" in window) || !("serviceWorker" in navigator)) {
+      showError(
+        "이 브라우저에서는 알림을 켤 수 없어요",
+        "최신 Safari·Chrome·Edge에서 다시 시도해 주세요. (아이폰은 iOS 16.4 이상, 홈 화면에 추가한 앱에서만 알림을 켤 수 있어요)"
+      );
+      return;
+    }
+    if (!VAPID_PUBLIC_KEY) {
+      showError("알림 설정이 아직 준비되지 않았어요", "config.js에 웹 푸시 공개 키(VAPID_PUBLIC_KEY)가 없어요.");
+      return;
+    }
+    if (MODE !== "cloud") {
+      showError("미리보기 모드에서는 알림을 켤 수 없어요", "config.js에 Supabase를 연결한 실제 가족 메신저에서 알림을 켤 수 있어요.");
+      return;
+    }
+    pushState.busy = true;
+    try {
+      var reg = await navigator.serviceWorker.ready;
+      var existing = null;
+      if (reg && reg.pushManager && typeof reg.pushManager.getSubscription === "function") {
+        existing = await reg.pushManager.getSubscription();
+      }
+      if (existing || pushState.subscribed) {
+        // 알림 끄기
+        try {
+          if (existing && typeof existing.unsubscribe === "function") await existing.unsubscribe();
+        } catch (e1) {}
+        if (existing && existing.endpoint) {
+          try {
+            await deletePushSubscriptionRow(existing.endpoint);
+          } catch (e2) {}
+        }
+        pushState.subscribed = false;
+        updatePushButton();
+        toast("알림을 껐어요.");
+        return;
+      }
+      var perm = "granted";
+      if (Notification.permission !== "granted") {
+        perm = await Notification.requestPermission();
+      }
+      if (perm !== "granted") {
+        showError(
+          "알림 권한이 꺼져 있어요",
+          "브라우저 주소창 옆 자물쇠(또는 아이폰 설정 → 알림 → 이쓰리유씨)에서 알림을 ‘허용’으로 바꾼 뒤 다시 눌러 주세요."
+        );
+        return;
+      }
+      var keyBytes = base64UrlToBytes(VAPID_PUBLIC_KEY);
+      if (keyBytes.length !== 65 || keyBytes[0] !== 4) {
+        showError("알림 키가 올바르지 않아요", "config.js의 VAPID_PUBLIC_KEY 값을 확인해 주세요.");
+        return;
+      }
+      if (!reg || !reg.pushManager || typeof reg.pushManager.subscribe !== "function") {
+        showError("알림을 켤 수 없어요", "이 브라우저의 서비스 워커가 아직 준비되지 않았어요. 잠시 뒤 다시 눌러 주세요.");
+        return;
+      }
+      var sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes });
+      var saved = await savePushSubscription(sub);
+      if (!saved) return;
+      pushState.subscribed = true;
+      updatePushButton();
+      toast("알림을 켰어요! 새 메시지가 오면 알려드릴게요 🔔", 3000);
+    } catch (e) {
+      if (isNetworkError(e)) {
+        showError("인터넷에 연결되지 않아 알림을 켜지 못했어요", "인터넷이 연결된 뒤 다시 눌러 주세요.");
+      } else {
+        showError("알림을 켜지 못했어요", errorText(e));
+      }
+    } finally {
+      pushState.busy = false;
+    }
+  }
+
+  /* ============================================================
      11. 세션 시작 · 방 이동
      ============================================================ */
   function startSession() {
     renderMe();
+    state.outbox = loadOutbox();
     if (MODE === "cloud") {
       state.rooms = [];
       state.messages = [];
       state.activeRoomId = null;
       state.pending = [];
       state.unread = {};
+      // 오프라인이어도 캐시해 둔 지난 대화를 바로 보여 줍니다.
+      hydrateFromCache();
       renderAll();
+      updateOfflineChip();
+      updateOutboxBanner();
       hideConnError();
       connectCloud();
     } else {
@@ -1124,7 +1692,7 @@
       state.loaded = true;
       renderAll();
       updateDemoBanner();
-      var wanted = lsGet(LS_ROOM);
+      var wanted = peekRoomFromUrl() || lsGet(LS_ROOM);
       var room = findRoom(wanted) || state.rooms[0] || null;
       if (room) selectRoom(room.id);
       else renderAll();
@@ -1136,15 +1704,34 @@
 
   function connectCloud() {
     hideConnError();
+    updateOfflineChip();
+    if (!isOnlineNow()) {
+      // 오프라인: 캐시해 둔 지난 대화를 그대로 보여 주고, 연결되면 자동으로 다시 불러옵니다.
+      cloud.connected = false;
+      renderAll();
+      updateOutboxBanner();
+      return;
+    }
     loadRoomsCloud()
       .then(function () {
         subscribeRoomsCloud();
-        var wanted = lsGet(LS_ROOM);
+        var wanted = takePendingRoomFromUrl() || lsGet(LS_ROOM);
         var room = findRoom(wanted) || state.rooms[0] || null;
         if (room) selectRoom(room.id);
         else renderAll();
+        flushOutbox();
       })
       .catch(function (e) {
+        cloud.connected = false;
+        if (isNetworkError(e)) {
+          updateOfflineChip();
+          renderAll();
+          if (!state.rooms.length) {
+            cloud.errorSource = "load";
+            showConnError("인터넷에 연결하지 못했어요. 연결이 되면 자동으로 다시 불러올게요.");
+          }
+          return;
+        }
         cloud.errorSource = "load";
         showConnError("Supabase에 연결하지 못했어요: " + errorText(e));
         renderAll();
@@ -1165,6 +1752,11 @@
     delete state.unread[room.id];
     state.messages = [];
     state.pending = [];
+    if (MODE === "cloud") {
+      // 먼저 캐시해 둔 지난 대화를 바로 띄우고, 온라인이면 서버에서 새로 불러옵니다.
+      var cachedMsgs = readCachedMessages(room.id);
+      if (cachedMsgs.length) state.messages = cachedMsgs;
+    }
     closeDrawer();
     renderRooms();
     renderNotice();
@@ -1173,6 +1765,10 @@
     if (MODE === "cloud") {
       subscribeRoomChannel(room.id);
       loadMessagesCloud(room.id).catch(function (e) {
+        if (isOfflineLike(e)) {
+          updateOfflineChip();
+          return;
+        }
         cloud.errorSource = "messages";
         showConnError("메시지를 불러오지 못했어요: " + errorText(e));
       });
@@ -1189,6 +1785,11 @@
     }
     if (MODE !== "cloud") {
       hideConnError();
+      return;
+    }
+    if (!isOnlineNow()) {
+      updateOfflineChip();
+      toast("오프라인 상태예요. 인터넷이 연결되면 자동으로 다시 연결할게요.");
       return;
     }
     hideConnError();
@@ -1401,6 +2002,39 @@
     return wrap;
   }
 
+  function buildOutboxNode(q) {
+    var wrap = el("div", "msg mine outbox-msg");
+    wrap.dataset.sender = memberKey(q.sender);
+    wrap.dataset.outboxId = q.id;
+    var meta = el("div", "meta");
+    var mm = memberById(q.sender);
+    var av = el("span", "avatar-sm", mm ? mm.emoji : "💬");
+    if (mm) av.style.background = mm.color;
+    av.setAttribute("aria-hidden", "true");
+    meta.appendChild(av);
+    meta.appendChild(el("span", "meta-name", q.sender || ""));
+    meta.appendChild(el("span", "meta-time", q.failed ? "전송 실패" : "전송 대기 중..."));
+    wrap.appendChild(meta);
+
+    if (q.kind === "sticker") {
+      var spec = stickerById(q.body) || STICKERS[0];
+      var card = el("div", "sticker-card");
+      card.style.background = spec.bg;
+      card.style.borderColor = spec.ring;
+      card.appendChild(makeStickerSvg(spec, 78));
+      var lbl = el("div", "sticker-label", spec.label);
+      lbl.style.color = spec.ink;
+      card.appendChild(lbl);
+      wrap.appendChild(card);
+    } else {
+      wrap.appendChild(el("div", "bubble pending-bubble", q.body));
+    }
+    wrap.appendChild(
+      el("span", "outbox-badge" + (q.failed ? " failed" : ""), q.failed ? "전송하지 못했어요 · 다시 시도해 주세요" : "전송 대기 중...")
+    );
+    return wrap;
+  }
+
   function renderFeed(forceScroll) {
     var feed = $("feed");
     var nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
@@ -1415,7 +2049,8 @@
       return;
     }
     var msgs = state.messages;
-    if (!msgs.length && !state.pending.length) {
+    var queued = MODE === "cloud" ? outboxForRoom(state.activeRoomId) : [];
+    if (!msgs.length && !state.pending.length && !queued.length) {
       feed.appendChild(makeEmpty("아직 대화가 없어요", "첫 메시지나 이모티콘, 사진을 보내 보세요!"));
       return;
     }
@@ -1444,6 +2079,10 @@
       wrap.appendChild(meta);
       wrap.appendChild(el("div", "bubble pending-bubble", p.text));
       feed.appendChild(wrap);
+    });
+
+    queued.forEach(function (q) {
+      feed.appendChild(buildOutboxNode(q));
     });
 
     if (forceScroll || nearBottom) feed.scrollTop = feed.scrollHeight;
@@ -1525,6 +2164,10 @@
       });
       return;
     }
+    if (!isOnlineNow()) {
+      enqueueOutbox("text", text);
+      return;
+    }
     try {
       var res = await getClient()
         .from("messages")
@@ -1534,6 +2177,10 @@
       if (res.error) throw res.error;
       upsertMessage(dbMsgToLocal(res.data), true);
     } catch (e) {
+      if (isNetworkError(e)) {
+        enqueueOutbox("text", text);
+        return;
+      }
       showError("메시지를 보내지 못했어요", friendlyError(e, "insert"));
     }
   }
@@ -1556,6 +2203,10 @@
       });
       return;
     }
+    if (!isOnlineNow()) {
+      enqueueOutbox("sticker", stickerId);
+      return;
+    }
     try {
       var res = await getClient()
         .from("messages")
@@ -1565,6 +2216,10 @@
       if (res.error) throw res.error;
       upsertMessage(dbMsgToLocal(res.data), true);
     } catch (e) {
+      if (isNetworkError(e)) {
+        enqueueOutbox("sticker", stickerId);
+        return;
+      }
       showError("이모티콘을 보내지 못했어요", friendlyError(e, "insert"));
     }
   }
@@ -1665,6 +2320,13 @@
       toast("먼저 대화방을 선택해 주세요.");
       return;
     }
+    if (MODE === "cloud" && !isOnlineNow()) {
+      showError(
+        "사진·동영상은 인터넷이 있을 때 보낼 수 있어요",
+        "지금은 오프라인 상태예요.\n인터넷이 연결된 뒤 사진·동영상을 다시 선택해 주세요.\n(글과 이모티콘은 지금도 보내면 전송 대기열에 담아 두고 연결되면 자동으로 보내요.)"
+      );
+      return;
+    }
     var type = String(file.type || "");
     var name = String(file.name || "file");
     var isImage = type.indexOf("image/") === 0 || /\.(jpe?g|png|gif|webp|bmp|heic|heif|avif)$/i.test(name);
@@ -1750,7 +2412,14 @@
       }
       upsertMessage(dbMsgToLocal(ins.data), true);
     } catch (e) {
-      showError(isImage ? "사진을 보내지 못했어요" : "동영상을 보내지 못했어요", friendlyError(e, "upload"));
+      if (isNetworkError(e)) {
+        showError(
+          isImage ? "인터넷에 연결되지 않아 사진을 보내지 못했어요" : "인터넷에 연결되지 않아 동영상을 보내지 못했어요",
+          "인터넷이 연결된 뒤 다시 보내 주세요.\n(글과 이모티콘은 오프라인일 때도 전송 대기열에 담아 두고 연결되면 자동으로 보내요.)"
+        );
+      } else {
+        showError(isImage ? "사진을 보내지 못했어요" : "동영상을 보내지 못했어요", friendlyError(e, "upload"));
+      }
     } finally {
       state.pending = state.pending.filter(function (p) {
         return p.id !== pendingId;
@@ -1880,6 +2549,7 @@
       var res = await getClient().from("rooms").update({ announcement: val }).eq("id", room.id).select("*").single();
       if (res.error) throw res.error;
       room.announcement = res.data && typeof res.data.announcement === "string" ? res.data.announcement : val;
+      cacheRooms(state.rooms);
       renderNotice();
       toast(val ? "공지사항을 고정했어요!" : "공지사항을 비웠어요.");
     } catch (e) {
@@ -1942,6 +2612,7 @@
       if (res.error) throw res.error;
       var created = dbRoomToLocal(res.data);
       if (!findRoom(created.id)) state.rooms.push(created);
+      cacheRooms(state.rooms);
       selectRoom(created.id);
       toast("새 대화방을 만들었어요!");
       return true;
@@ -1995,6 +2666,15 @@
     if (!("serviceWorker" in navigator)) return;
     var proto = location.protocol;
     if (proto !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") return;
+    // 알림을 누르면 서비스 워커가 ‘이 대화방을 열어 주세요’ 메시지를 보내옵니다.
+    if (navigator.serviceWorker && typeof navigator.serviceWorker.addEventListener === "function") {
+      navigator.serviceWorker.addEventListener("message", function (ev) {
+        var d = ev && ev.data;
+        if (!d || d.type !== "lee3yoo-open-room" || !d.roomId) return;
+        if (state.me && findRoom(d.roomId)) selectRoom(d.roomId);
+        else pendingRoomFromUrl = d.roomId;
+      });
+    }
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("./sw.js").catch(function () {});
     });
@@ -2019,6 +2699,8 @@
     $("btnProfile").addEventListener("click", openProfileModal);
     $("btnSaveProfile").addEventListener("click", saveProfile);
     $("btnLogout").addEventListener("click", logout);
+    $("btnPush").addEventListener("click", onPushButtonClick);
+    $("outboxRetry").addEventListener("click", retryOutboxNow);
 
     $("noticeBar").addEventListener("click", openNoticeModal);
     $("noticeBar").addEventListener("keydown", function (e) {
@@ -2081,8 +2763,25 @@
     });
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) return;
-      if (MODE === "cloud" && state.me && state.activeRoomId) softRefresh();
+      updateOfflineChip();
+      if (MODE === "cloud" && state.me) {
+        maybeFlushOutbox();
+        if (state.activeRoomId) softRefresh();
+      }
     });
+    window.addEventListener("online", handleOnlineEvent);
+    window.addEventListener("offline", handleOfflineEvent);
+    window.addEventListener("focus", function () {
+      updateOfflineChip();
+      maybeFlushOutbox();
+    });
+    // 연결이 돌아온 줄 모를 때를 대비해 가끔씩 대기열을 다시 보냅니다.
+    if (typeof setInterval === "function") {
+      setInterval(function () {
+        if (document.hidden) return;
+        if (MODE === "cloud" && state.me && state.outbox.length && isOnlineNow()) flushOutbox();
+      }, OUTBOX_RETRY_MS);
+    }
   }
 
   /* ============================================================
@@ -2094,6 +2793,9 @@
     buildStickerDrawer();
     bindEvents();
     setupViewportHeight();
+    pendingRoomFromUrl = readRoomFromUrl();
+    updateOfflineChip();
+    setupPush();
     var saved = loadSavedProfile();
     if (saved) {
       enterApp(saved);

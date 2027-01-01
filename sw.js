@@ -5,8 +5,10 @@
  * - 네트워크 우선(network-first) + 오프라인일 때만 캐시로 대체합니다.
  * - Supabase API(rest / storage / realtime / auth / functions)와 다른 출처(CDN, 폰트)는
  *   절대 가로채거나 캐시하지 않고 브라우저에 그대로 맡깁니다.
+ * - Web Push: 서버(Edge Function send-push)가 보낸 알림을 띄우고,
+ *   누르면 이미 열린 앱 창을 앞으로 가져오거나 그 대화방으로 앱을 엽니다.
  */
-var CACHE_NAME = "lee3yoo-shell-v1";
+var CACHE_NAME = "lee3yoo-shell-v2";
 var SHELL_URLS = [
   "./",
   "./index.html",
@@ -117,5 +119,69 @@ self.addEventListener("fetch", function (event) {
       .catch(function () {
         return caches.match(req);
       })
+  );
+});
+
+/* ============================================================
+   Web Push 알림
+   ============================================================ */
+self.addEventListener("push", function (event) {
+  var data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch (e) {
+    data = { body: event.data ? String(event.data.text() || "") : "" };
+  }
+  var payloadData = data.data || {};
+  var roomId = payloadData.roomId || data.roomId || "";
+  var title = data.title || "이쓰리그리고유씨";
+  var body = data.body || "새 메시지가 도착했어요.";
+  var url = payloadData.url || data.url || (roomId ? "./?room=" + encodeURIComponent(roomId) : "./");
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: body,
+      icon: "./icons/icon-192.png",
+      badge: "./icons/icon-192.png",
+      data: { url: url, roomId: roomId },
+      tag: data.tag || roomId || undefined
+    })
+  );
+});
+
+self.addEventListener("notificationclick", function (event) {
+  event.notification.close();
+  var data = event.notification.data || {};
+  var roomId = data.roomId || "";
+  var targetUrl = data.url || (roomId ? "./?room=" + encodeURIComponent(roomId) : "./");
+
+  event.waitUntil(
+    (function () {
+      var listPromise =
+        self.clients && self.clients.matchAll
+          ? self.clients.matchAll({ type: "window", includeUncontrolled: true })
+          : Promise.resolve([]);
+      return listPromise.then(function (clientList) {
+        var list = clientList || [];
+        for (var i = 0; i < list.length; i++) {
+          var c = list[i];
+          var sameApp = false;
+          try {
+            sameApp = String(c.url || "").indexOf(self.registration.scope) === 0;
+          } catch (e) {
+            sameApp = false;
+          }
+          if (sameApp) {
+            var focused = c.focus ? c.focus() : Promise.resolve(null);
+            return Promise.resolve(focused).then(function () {
+              if (c.postMessage) c.postMessage({ type: "lee3yoo-open-room", roomId: roomId });
+              return null;
+            });
+          }
+        }
+        if (self.clients && self.clients.openWindow) return self.clients.openWindow(targetUrl);
+        return null;
+      });
+    })()
   );
 });
