@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>이쓰리그리고유씨</title>
+  <meta name="description" content="아빠·채령·지원·엄마, 우리 가족만의 비밀 메신저" />
+  <meta name="theme-color" content="#1d7a64" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#111d1a" media="(prefers-color-scheme: dark)" />
+
+  <!-- PWA / 홈 화면에 추가 -->
+  <link rel="manifest" href="manifest.json" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="이쓰리유씨" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png" />
+
+  <!-- 폰트: Pretendard(본문) + Jua(둥근 제목). 오프라인이면 시스템 폰트로 자동 대체 -->
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap" />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- ===================== 입장 화면 (우리 집 입장 코드 + 가족 선택) ===================== -->
+  <section class="gate" id="gateScreen" aria-labelledby="gateTitle" hidden>
+    <div class="gate-card">
+      <div class="gate-logo" id="gateLogo" aria-hidden="true"></div>
+      <h1 class="gate-title" id="gateTitle">이쓰리그리고유씨</h1>
+      <p class="gate-sub">아빠 · 채령 · 지원 · 엄마<br />우리 가족만의 비밀 메신저</p>
+
+      <div class="gate-demo" id="gateDemoNote" hidden></div>
+
+      <form class="gate-form" id="gateForm" novalidate>
+        <label class="gate-label" for="gateCode">우리 집 입장 코드</label>
+        <input
+          class="field gate-code"
+          id="gateCode"
+          name="code"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          maxlength="24"
+          placeholder="입장 코드를 입력하세요"
+        />
+        <p class="gate-error" id="gateError" role="alert" hidden></p>
+
+        <p class="gate-label gate-label-2">누구세요?</p>
+        <div class="member-grid" id="gateMembers" role="radiogroup" aria-label="가족 선택"></div>
+
+        <button class="gate-btn" id="gateSubmit" type="submit">우리 집 들어가기</button>
+      </form>
+
+      <p class="gate-foot">한 번 들어가면 이 기기에 기억해 둘게요 🙌</p>
+    </div>
+  </section>
+
+  <!-- ===================== 메신저 본 화면 ===================== -->
+  <div class="app" id="appScreen" hidden>
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <span class="brand-logo" id="brandLogo" aria-hidden="true"></span>
+          <span class="brand-name">이쓰리그리고유씨</span>
+        </div>
+        <button class="me-btn" id="btnProfile" type="button" aria-label="내 이름 바꾸기 · 나가기">
+          <span class="avatar" id="meAvatar" aria-hidden="true"></span>
+          <span class="me-name" id="meName"></span>
+          <span class="me-caret" aria-hidden="true">▾</span>
+        </button>
+      </div>
+      <div class="rooms" id="roomsBar" role="tablist" aria-label="대화방"></div>
+    </header>
+
+    <div class="notice" id="noticeBar" role="button" tabindex="0" aria-label="방 공지사항 편집">
+      <div class="notice-left">
+        <span class="notice-badge">공지</span>
+        <span class="notice-text" id="noticeText"></span>
+      </div>
+      <span class="notice-edit" aria-hidden="true">수정</span>
+    </div>
+
+    <div class="banner banner-demo" id="demoBanner" hidden>
+      <span class="banner-text" id="demoBannerText"></span>
+      <button class="banner-x" id="btnDemoBannerHide" type="button" aria-label="안내 닫기">×</button>
+    </div>
+
+    <div class="banner banner-install" id="installBanner" hidden>
+      <span class="banner-text">홈 화면에 추가하면 앱처럼 전체 화면으로 써요. 공유 버튼 → “홈 화면에 추가”를 눌러 보세요.</span>
+      <button class="banner-x" id="btnInstallBannerHide" type="button" aria-label="안내 닫기">×</button>
+    </div>
+
+    <div class="conn" id="connBar" hidden>
+      <span class="conn-text" id="connBarText"></span>
+      <button class="conn-retry" id="connRetry" type="button">다시 시도</button>
+    </div>
+
+    <main class="feed" id="feed" aria-live="polite"></main>
+
+    <section class="drawer" id="stickerDrawer" aria-label="이모티콘 선택">
+      <div class="drawer-title">마음을 담은 이모티콘을 골라 보내요</div>
+      <div class="sticker-grid" id="stickerGrid"></div>
+    </section>
+
+    <footer class="composer">
+      <button class="tool-btn" id="btnSticker" type="button" aria-label="이모티콘" aria-expanded="false">😊</button>
+      <button class="tool-btn" id="btnPhoto" type="button" aria-label="사진 보내기">📷</button>
+      <button class="tool-btn" id="btnVideo" type="button" aria-label="동영상 보내기">🎬</button>
+      <input type="file" id="photoInput" accept="image/*" hidden />
+      <input type="file" id="videoInput" accept="video/*" hidden />
+      <div class="input-wrap">
+        <textarea class="msg-input" id="msgInput" rows="1" placeholder="가족에게 메시지 보내기..." aria-label="메시지 입력"></textarea>
+      </div>
+      <button class="send-btn" id="btnSend" type="button">보내기</button>
+    </footer>
+  </div>
+
+  <!-- ===================== 새 대화방 모달 ===================== -->
+  <div class="modal-bg" id="roomModal" role="dialog" aria-modal="true" aria-labelledby="roomModalTitle">
+    <div class="modal">
+      <h3 id="roomModalTitle">새 대화방 만들기</h3>
+      <p class="modal-desc">가족끼리 나눌 새 방을 만들어 보세요.</p>
+      <label class="field-label" for="roomNameInput">방 이름</label>
+      <input class="field" id="roomNameInput" maxlength="24" placeholder="예: 주말 나들이 방" />
+      <label class="field-label" for="roomEmojiInput">아이콘 이모지 1개</label>
+      <input class="field" id="roomEmojiInput" maxlength="4" value="🎈" placeholder="🎈" />
+      <label class="field-label" for="roomNoticeInput">첫 공지 (선택)</label>
+      <input class="field" id="roomNoticeInput" maxlength="160" placeholder="예: 토요일 10시에 출발!" />
+      <div class="modal-btns">
+        <button class="mbtn" type="button" data-close="roomModal">취소</button>
+        <button class="mbtn primary" type="button" id="btnSaveRoom">만들기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 공지 편집 모달 ===================== -->
+  <div class="modal-bg" id="noticeModal" role="dialog" aria-modal="true" aria-labelledby="noticeModalTitle">
+    <div class="modal">
+      <h3 id="noticeModalTitle">📌 방 공지사항</h3>
+      <p class="modal-desc">이 대화방 맨 위에 고정될 공지를 적어 주세요. 비워 두면 공지가 지워져요.</p>
+      <textarea class="field" id="noticeInput" rows="3" maxlength="200" placeholder="예: 토요일 10시에 출발!"></textarea>
+      <div class="modal-btns">
+        <button class="mbtn" type="button" data-close="noticeModal">취소</button>
+        <button class="mbtn primary" type="button" id="btnSaveNotice">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 내 정보(이름 바꾸기 · 나가기) 모달 ===================== -->
+  <div class="modal-bg" id="profileModal" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
+    <div class="modal">
+      <h3 id="profileModalTitle">내 정보</h3>
+      <p class="modal-desc">이 기기에서 누구로 대화할지 바꿀 수 있어요.</p>
+      <div class="member-grid" id="profileMembers" role="radiogroup" aria-label="가족 선택"></div>
+      <div class="modal-btns">
+        <button class="mbtn" type="button" data-close="profileModal">취소</button>
+        <button class="mbtn primary" type="button" id="btnSaveProfile">저장</button>
+      </div>
+      <div class="modal-divider"></div>
+      <button class="profile-logout" id="btnLogout" type="button">나가기 (다른 가족으로 다시 입장하기)</button>
+    </div>
+  </div>
+
+  <!-- ===================== 삭제 확인 모달 ===================== -->
+  <div class="modal-bg" id="delModal" role="dialog" aria-modal="true" aria-labelledby="delModalTitle">
+    <div class="modal">
+      <h3 id="delModalTitle">메시지를 지울까요?</h3>
+      <p class="modal-desc" id="delModalDesc">지운 메시지는 다시 되돌릴 수 없어요.</p>
+      <div class="modal-btns">
+        <button class="mbtn" type="button" data-close="delModal">취소</button>
+        <button class="mbtn danger" type="button" id="btnConfirmDel">삭제</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 사진 크게 보기 ===================== -->
+  <div class="modal-bg" id="photoModal" role="dialog" aria-modal="true" aria-label="사진 크게 보기">
+    <div class="modal lightbox">
+      <img id="lightboxImg" alt="공유한 사진" />
+      <div class="modal-btns">
+        <button class="mbtn primary" type="button" data-close="photoModal">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 알림(오류) 모달 ===================== -->
+  <div class="modal-bg" id="msgModal" role="dialog" aria-modal="true" aria-labelledby="msgModalTitle">
+    <div class="modal">
+      <h3 id="msgModalTitle"></h3>
+      <p class="modal-desc modal-pre" id="msgModalBody"></p>
+      <div class="modal-btns">
+        <button class="mbtn primary" type="button" data-close="msgModal">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Supabase JS v2 (CDN, 빌드 과정 없음) → 설정 → 앱 로직 -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
