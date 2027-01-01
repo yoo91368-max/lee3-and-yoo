@@ -101,7 +101,7 @@ window.FAMILY_APP_CONFIG = {
    - Source: **Deploy from a branch**
    - Branch: **main** / **/ (root)** → **Save**
 6. 1~2분 뒤 위쪽에 주소가 떠요:
-   `https://<내-깃허브-아이디>.github.io/lee3-and-yoo-pwa/`
+   `https://<내-깃허브-아이디>.github.io/lee3-and-yoo/`
    → 이 주소를 가족들에게 보내면 끝!
 
 **B. Vercel (대안, 역시 무료)**
